@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><title>قدم‌های ما</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;700;900&display=swap">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{--bg:#fbfdfc;--ink:#173b36;--soft:#e3eeeb;--go:#0f6b5c;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#14211f;--ink:#e6f2ee;--soft:#26403a;--go:#3bb89f;color-scheme:dark}.leaflet-tile{filter:invert(1) hue-rotate(180deg) brightness(.9)}}
+*{box-sizing:border-box;margin:0}html,body{height:100%}
+body{font-family:Vazirmatn,Tahoma,sans-serif;background:var(--bg);color:var(--ink)}
+#map{position:fixed;inset:0;direction:ltr}#map.draw{touch-action:none;cursor:crosshair}
+header,nav,#sheet{position:fixed;z-index:1000;background:var(--bg);box-shadow:0 4px 24px #0003}
+header{top:calc(10px + env(safe-area-inset-top));right:12px;left:12px;border-radius:20px;padding:12px 18px;display:flex;justify-content:space-between;align-items:center}
+#km{font-size:30px;font-weight:900}
+nav{bottom:calc(12px + env(safe-area-inset-bottom));right:12px;left:12px;border-radius:20px;padding:8px;display:flex;gap:6px}
+button,input,select{font:inherit;color:inherit;border:0;border-radius:12px;padding:10px;background:var(--soft)}
+nav button{flex:1}button.on{background:var(--go);color:var(--bg);font-weight:700}
+#sheet{bottom:0;right:0;left:0;max-height:75%;overflow:auto;border-radius:24px 24px 0 0;padding:18px 18px calc(18px + env(safe-area-inset-bottom));display:none;z-index:1001}
+.row{display:flex;gap:8px;margin:10px 0;align-items:center}.row>*{flex:1;min-width:0}
+.item{display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--soft)}
+.item i{width:8px;height:36px;border-radius:4px}.item div{flex:1}small{opacity:.7}
+#msg{position:fixed;z-index:1002;top:100px;right:12px;left:12px;text-align:center;pointer-events:none}
+#msg span{background:var(--ink);color:var(--bg);padding:6px 14px;border-radius:99px;display:inline-block}
+</style></head><body>
+<div id="map"></div>
+<header><div><b>قدم‌های ما</b><br><small id="status">فقط روی این گوشی</small></div><div><span id="km">۰</span> کیلومتر</div></header>
+<div id="msg"></div>
+<nav><button id="bDraw">کشیدن مسیر</button><button id="bSnap" class="on">چسب به خیابان</button><button id="bUndo">برگشت</button><button id="bList">خاطره‌ها</button></nav>
+<div id="sheet"></div>
+<script>
+const $=id=>document.getElementById(id), fa=(n,d=0)=>n.toLocaleString('fa-IR',{maximumFractionDigits:d});
+const MONTHS=['فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند'];
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){toast('ذخیره نشد! فوراً پشتیبان بگیر')}};
+let routes=load('routes',[]), key=load('key',''), mine=[], drawing=false, snap=true, pts=null, temp;
+const map=L.map('map',{zoomControl:false,attributionControl:true}).setView([35.72,51.40],12);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const layer=L.layerGroup().addTo(map), el=$('map');
+let tm;function toast(t){const s=document.createElement('span');s.textContent=t;$('msg').replaceChildren(s);clearTimeout(tm);tm=setTimeout(()=>$('msg').replaceChildren(),3500)}
+const len=p=>p.reduce((s,x,i)=>i?s+map.distance(p[i-1],x):0,0);
+const color=c=>/^#[0-9a-f]{6}$/i.test(c)?c:'#e8467c';
+const live=()=>routes.filter(r=>!r.del).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
+const dateText=d=>{if(!d)return 'قدیما (بدون تاریخ)';const[y,m,day]=d.split('-').map(Number);return fa(day)+' '+MONTHS[m-1]+' '+String(y).replace(/\d/g,x=>'۰۱۲۳۴۵۶۷۸۹'[x])};
+function render(){
+ layer.clearLayers();
+ live().forEach(r=>L.polyline(r.pts,{color:color(r.color),weight:6,opacity:.85}).on('click',()=>{if(!drawing)edit(r)}).addTo(layer));
+ $('km').textContent=fa(live().reduce((s,r)=>s+len(r.pts),0)/1000,1);
+}
+function put(r){r.u=Date.now();const i=routes.findIndex(x=>x.id===r.id);i<0?routes.push(r):routes[i]=r;save('routes',routes);render();sync()}
+async function sync(){
+ if(!key)return;
+ try{
+  const res=await fetch('sync.php',{method:'POST',body:JSON.stringify({key,routes})});
+  if(!res.ok)throw 0;
+  const map_=new Map(routes.map(r=>[r.id,r]));
+  (await res.json()).routes.forEach(r=>{const o=map_.get(r.id);if(!o||r.u>o.u)map_.set(r.id,r)});
+  routes=[...map_.values()];save('routes',routes);render();$('status').textContent='سینک شد';
+ }catch(e){$('status').textContent='سینک نشده، دوباره تلاش می‌کنم'}
+}
+function mode(on){drawing=on;el.classList.toggle('draw',on);$('bDraw').classList.toggle('on',on);$('bDraw').textContent=on?'حرکت نقشه':'کشیدن مسیر';on?map.dragging.disable():map.dragging.enable()}
+const at=e=>{const p=map.mouseEventToLatLng(e);return[+p.lat.toFixed(6),+p.lng.toFixed(6)]};
+const cancel=()=>{pts=null;temp&&temp.remove();temp=null};
+el.addEventListener('pointerdown',e=>{if(!drawing||e.target.closest('.leaflet-control'))return;if(!e.isPrimary)return cancel();cancel();pts=[at(e)];temp=L.polyline(pts,{color:'#e8467c',weight:6,dashArray:'2 10'}).addTo(map)});
+el.addEventListener('pointermove',e=>{if(!pts||!e.isPrimary)return;const p=at(e);if(map.distance(pts.at(-1),p)>8){pts.push(p);temp.addLatLng(p)}});
+el.addEventListener('pointercancel',cancel);
+el.addEventListener('pointerup',async e=>{
+ if(!pts||!e.isPrimary)return;
+ let p=pts;pts=null;
+ if(len(p)<30){cancel();return}
+ if(snap){toast('دارم می‌چسبونم به خیابون…');p=await snapped(p)}
+ edit({id:Date.now().toString(36)+Math.random().toString(36).slice(2,8),pts:p},true);
+});
+async function snapped(p){
+ const n=Math.min(25,Math.max(2,Math.round(len(p)/150)+1));
+ const w=Array.from({length:n},(_,i)=>p[Math.round(i*(p.length-1)/(n-1))]);
+ try{
+  const u='https://routing.openstreetmap.de/routed-foot/route/v1/foot/'+w.map(x=>x[1]+','+x[0]).join(';')+'?overview=full&geometries=geojson&continue_straight=false';
+  const j=await(await fetch(u,{signal:AbortSignal.timeout(8000)})).json();
+  const q=j.routes[0].geometry.coordinates.map(c=>[c[1],c[0]]);
+  if(len(q)<len(p)*1.5)return q;
+  toast('خیابون‌ها جور درنیومد، خط خودت موند');
+ }catch(e){toast('چسبوندن در دسترس نبود، خط خودت موند')}
+ return p;
+}
+function h(html){$('sheet').innerHTML=html;$('sheet').style.display='block'}
+const close=()=>{$('sheet').style.display='none';cancel()};
+const opts=(a,sel)=>a.map(([v,t])=>`<option value="${v}" ${v==sel?'selected':''}>${t}</option>`).join('');
+function edit(r,isNew){
+ const now=new Intl.DateTimeFormat('en-US-u-ca-persian',{year:'numeric',month:'numeric',day:'numeric'}).formatToParts(new Date());
+ const today=['year','month','day'].map(t=>parseInt(now.find(x=>x.type===t).value));
+ const d=r.date?r.date.split('-').map(Number):today;
+ const range=(a,b)=>Array.from({length:b-a+1},(_,i)=>[a+i,fa(a+i).replace('٬','')]);
+ h(`<b>${fa(len(r.pts)/1000,2)} کیلومتر</b>
+ <label class="row"><input type="checkbox" id="no" style="flex:0" ${!isNew&&!r.date?'checked':''}><span>تاریخش یادم نیست</span></label>
+ <div class="row" id="dr"><select id="dd">${opts(range(1,31),d[2])}</select><select id="dm">${opts(MONTHS.map((m,i)=>[i+1,m]),d[1])}</select><select id="dy">${opts(range(1390,today[0]),d[0])}</select></div>
+ <div class="row"><span>رنگ این روز</span><input type="color" id="c" style="height:44px"></div>
+ <div class="row"><input id="note" maxlength="120" placeholder="یه خاطره‌ی کوتاه (اختیاری)"></div>
+ <div class="row"><button class="on" id="ok">ذخیره‌ی مسیر</button><button id="x">بی‌خیال</button>${isNew?'':'<button id="rm">حذف</button>'}</div>`);
+ const date=()=>$('no').checked?'':[$('dy').value,$('dm').value.padStart(2,'0'),$('dd').value.padStart(2,'0')].join('-');
+ const pick=()=>{const same=live().find(x=>(x.date||'')===date());$('c').value=color(same?same.color:r.color||(date()?'#e8467c':'#8a7bd8'));$('dr').style.opacity=date()?1:.4};
+ pick();['no','dd','dm','dy'].forEach(i=>$(i).onchange=pick);
+ $('note').value=r.note||'';
+ $('x').onclick=close;
+ $('ok').onclick=()=>{const dt=date(),c=$('c').value;
+  if(dt)live().filter(x=>x.date===dt&&x.id!==r.id&&x.color!==c).forEach(x=>put({...x,color:c}));
+  put({...r,date:dt,color:c,note:$('note').value.trim()});if(isNew)mine.push(r.id);close()};
+ if($('rm'))$('rm').onclick=()=>{if($('rm').textContent==='حذف'){$('rm').textContent='مطمئنی؟';return}put({...r,del:true});close()};
+}
+function freshKm(){
+ const seen=new Set();let m=0;
+ live().forEach(r=>r.pts.forEach((b,i)=>{if(!i)return;const a=r.pts[i-1],d=map.distance(a,b),n=Math.ceil(d/10)||1,add=[];
+  for(let k=0;k<n;k++){const t=(k+.5)/n,y=Math.round((a[0]+(b[0]-a[0])*t)*4000),x=Math.round((a[1]+(b[1]-a[1])*t)*3300);
+   let old=false;for(let u=-1;u<2;u++)for(let v=-1;v<2;v++)if(seen.has((y+u)+','+(x+v)))old=true;
+   if(!old)m+=d/n;add.push(y+','+x)}
+  add.forEach(c=>seen.add(c))}));
+ return m/1000;
+}
+function list(){
+ const all=live(),days={};all.forEach(r=>(days[r.date||'']??=[]).push(r));
+ const km=a=>a.reduce((s,r)=>s+len(r.pts),0)/1000, dated=Object.keys(days).filter(Boolean);
+ h(`<div class="row"><b>خاطره‌ها</b><button id="x" style="flex:0">بستن</button></div>
+ <p>${fa(dated.length)} روز ثبت‌شده، طولانی‌ترین: ${fa(Math.max(0,...dated.map(d=>km(days[d]))),1)} کیلومتر، خیابون‌های تازه: حدود ${fa(freshKm(),1)} کیلومتر</p>
+ <div id="days"></div>
+ <div class="row"><input id="k" placeholder="رمز مشترک (حداقل ۸ حرف)"><button id="ks" style="flex:0">سینک</button></div>
+ <div class="row"><button id="ex">گرفتن پشتیبان</button><button id="im">باز کردن پشتیبان</button></div><input type="file" id="f" hidden accept=".json">`);
+ if(!all.length)$('days').textContent='هنوز مسیری نیست. «کشیدن مسیر» رو بزن و اولین قدم‌هاتون رو بکش.';
+ Object.keys(days).sort().reverse().forEach(d=>{const b=document.createElement('div');b.className='item';
+  b.innerHTML=`<i style="background:${color(days[d][0].color)}"></i><div><b>${d?dateText(d):dateText('')}</b><br><small></small></div><span>${fa(km(days[d]),1)} کیلومتر</span>`;
+  b.querySelector('small').textContent=days[d].map(r=>r.note).filter(Boolean).join('، ');
+  b.onclick=()=>{close();mode(false);map.fitBounds(L.latLngBounds(days[d].flatMap(r=>r.pts)),{padding:[60,90]})};$('days').append(b)});
+ $('x').onclick=close;$('k').value=key;
+ $('ks').onclick=()=>{const v=$('k').value.trim();if(v.length<8)return toast('رمز باید حداقل ۸ حرف باشه');key=v;save('key',v);sync();close()};
+ $('ex').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(routes)],{type:'application/json'}));a.download='ghadam-backup.json';a.click()};
+ $('im').onclick=()=>$('f').click();
+ $('f').onchange=async e=>{try{const a=JSON.parse(await e.target.files[0].text());a.forEach(r=>{if(r.id&&Array.isArray(r.pts)&&!routes.some(x=>x.id===r.id&&x.u>=r.u)){routes=routes.filter(x=>x.id!==r.id);routes.push(r)}});save('routes',routes);render();sync();close()}catch(x){toast('این فایل پشتیبان نیست')}};
+}
+$('bDraw').onclick=()=>{close();mode(!drawing)};
+$('bSnap').onclick=()=>{snap=!snap;$('bSnap').classList.toggle('on',snap)};
+$('bList').onclick=()=>{mode(false);list()};
+$('bUndo').onclick=()=>{const id=mine.pop(),r=routes.find(x=>x.id===id&&!x.del);if(r){put({...r,del:true});toast('آخرین مسیر برداشته شد')}else toast('چیزی برای برگشت نیست')};
+render();sync();setInterval(()=>{if(!document.hidden)sync()},20000);addEventListener('online',sync);
+</script></body></html>
